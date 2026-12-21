@@ -7,6 +7,7 @@
 | 编号 | 主题 | 状态 | 文件 |
 | --- | --- | --- | --- |
 | 0001 | P0 AOD 数据协议 | 待真实数据审计后确认 | [`decisions/0001-freeze-p0-aod-protocol.md`](decisions/0001-freeze-p0-aod-protocol.md) |
+| 0002 | Issue #4 `REG-QPF-06H-v2` 单卡 RTX 5090 STRATA-Lite 与 HRRR 延迟窗口协议 | Proposed — 待 `@qililili` 确认冻结 | [`decisions/0002-strata-5090-reg-qpf-v2.md`](decisions/0002-strata-5090-reg-qpf-v2.md) |
 
 ## 决策记录格式
 

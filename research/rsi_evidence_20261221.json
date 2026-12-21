@@ -1,0 +1,407 @@
+{
+  "Id": "20261221092824283-a558e3",
+  "Title": "针对业务 HRRR 存在 45-90 分钟发布延迟的物理缝隙，如…",
+  "Industry": "大气遥感与区域强对流概率预报 · 0-6h 极端降水 Autoresearch (单卡 RTX 5090)",
+  "Question": "针对业务 HRRR 存在 45-90 分钟发布延迟的物理缝隙，如何融合延迟窗口内实时 MRMS 雷达、GOES-R 红外亮温变率与地面中尺度站观测，并借鉴 NVIDIA STRATA（局部 Tile + 3D 邻域注意力 + PixelDiT 去混叠）与 AIFS-CRPS/FGN（尺度感知单步神经集合）思想，在单张 RTX 5090 (32GB) 上建立可严格审计、零泄漏的 0-6h 区域极端降水概率预报元案例（REG-QPF-06H-v2）与 Autoresearch 框架？",
+  "Hypothesis": "以公开业务 HRRR（含降水 + 3D 对流环境热动力场）替代自建低配 WRFDA 3D-Var，聚焦 45-90 分钟发布延迟窗口内多源实时观测条件化更新，结合 STRATA 启发局部 Tile PixelDiT + 多尺度面雨量 twCRPS 单步神经集合（FGN），可在单张 RTX 5090 上实现显著优于单一业务 NWP 与传统回归 U-Net 的 0-6h 极端降水概率预报。",
+  "MetaCase": "# 元案例与代码框架蓝图：REG-QPF-06H-v2（Issue #4 审计重塑 · 单卡 RTX 5090）\n\n## 1. 审计结论与课题重塑（回应 LZF1111 对 Issue #4 v1.0 的 6 条硬评审）\n- 砍掉低性价比自建 WRFDA 3D-Var：NOAA 业务 HRRR 本身已是 3 km 逐小时 GSI-3DEnVar（同化三维 NEXRAD 雷达、卫星、探空与高密度 Mesonet）；自建仅同化稀疏地面风温的 3D-Var 无法战胜免费 HRRR，且 4 年成对 9h WRF 回报在约 200 km 区域内 4h 即被 GFS 侧边界冲刷。\n- 锁定真实物理缝隙（Latency Gap）：业务 HRRR 不可避免存在 45–90 分钟计算与发布延迟。起报时刻 T 可用的最新 HRRR 未看到过去 60 分钟刚发生的对流初生（CI）、出流边界地面风温压跃变与 GOES-R 红外亮温骤降（ΔTb/Δt）。\n- 锁定真实算法前沿（单卡 RTX 5090 可打穿）：\n  1) 借鉴 NVIDIA STRATA (arXiv:2606.31248)：10 分钟尺度局部 Tile 分块训练 + NATTEN 局部邻域注意力 + 轻量 PixelDiT 像素空间去混叠解码 + 余弦窗重叠 Tile 融合，使单张 RTX 5090 (32GB, BF16/FP8) 能高效训练和推理 km 级区域高分辨场。\n  2) 借鉴 ECMWF AIFS-CRPS 与 DeepMind WeatherNext 2 (FGN)：以多尺度面雨量聚合 almost-fair CRPS + 极端尾部加权（twCRPS）训练单步函数空间注噪（FGN）神经集合，直接生成 16 成员联合一致空间轨迹；与轻量残差 Flow Matching / 扩散基线在精度、极值尾部、FSS 和推理延迟上正面帕累托对照。\n- 彻底修清 v1.0 两处硬伤：\n  1) 修复 0–1h 负提前量硬伤：明确区分起报时刻 T、实际发布时刻 T_pub = T + latency（<=5 min）与前移滑窗目标窗 [T+30min, T+90min) ... [T+330min, T+390min)（以及整点对齐辅助窗），保证第 1 窗口理论提前量 >= 25-30 min；非整点高频 10 min MRMS 积分与整点 QPE Pass2 分别登记评分。\n  2) 扩域 + 暖季强对流窗口解决样本稀缺：将试验区由单个 OKC 小区（225x195 km）扩至美南大平原（OK-KS-N.TX，约 512x512 km @ 1 km 或 256x256 @ 2 km 核心区 + 128 km 外延缓冲）的 4-8 月暖季强对流季，独立强雨过程数提升 5-8 倍，支持按年 + 按子区双重盲测。\n\n## 2. 最小验证样板（Meta-Case v2.0，单卡 5090 · 1-2 周跑通首轮科学信号）\n- 基准编号：REG-QPF-06H-v2（与仓库既有 P0 AOD 审计资产并行保留、互不破坏）\n- 输入协议（严格防泄漏 available_at <= T 且 valid_end <= T）：\n  * 物理背景：最新已发布 HRRR（记录 cycle 与 latency_min），含 APCP 小时降水 + 关键对流环境场（CAPE、CIN、0-6km 风切变、850hPa 水汽通量/露点、700-500hPa 垂直温度递减率）。\n  * 延迟窗口实时观测（过去 60 min，6x10 min 窗）：MRMS 即时雨率及趋势（PrecipRate & ΔR/Δt）、GOES-R ABI C13 红外亮温及降温率（Tb & ΔTb/Δt）、地面 ASOS/Mesonet 风温湿压跃变、静态地形 DEM 与有效覆盖掩码（缺测不填 0）。\n- 四阶递增模型阶梯：L0（HRRR 原值 / 气候 / 概率光流外推）-> L1（10x10 km 分区级 Tabular / LightGBM 分位数与概率强基线）-> L2a（STRATA-Lite FGN-CRPS 单步神经集合）-> L2b（STRATA-Lite Residual Flow Matching 对照）。\n- 单卡 RTX 5090 预算：128x128 重叠 Tile 训练 + 25% 重叠余弦融合推理，~40M-110M 参数，BF16/FP8 + Activation Checkpointing + torch.compile，显存稳控 14-22 GB。\n- 不可篡改评分门控：及时命中率（固定虚警上限下）、1/5/20 km FSS、先成员面积聚合再求分区概率、Brier/BSS、almost-fair CRPS、twCRPS、P10-P90 覆盖率与宽度、对流模态分层（CI/MCS/层状）、完整天气过程配对 Bootstrap 95% CI，及 5 类边界单测（跨午夜、累计窗错位、晚到观测拦截、重复提醒归并、严重缺测）。",
+  "Status": "进行中",
+  "CreatedUtc": "2026-12-21T09:28:24.283Z",
+  "UpdatedUtc": "2026-12-21T09:28:24.406Z",
+  "Stages": [
+    {
+      "Id": "frame",
+      "Title": "问题框定",
+      "Objective": "明确你想解决的具体业务/科研问题、应用边界与初步猜想。",
+      "Status": "进行中",
+      "Decision": "",
+      "StartedUtc": "2026-12-21T09:28:24.283Z",
+      "CompletedUtc": ""
+    },
+    {
+      "Id": "scan",
+      "Title": "全网遍历与速查库",
+      "Objective": "自动提炼中英双语检索词，收集 GitHub 开源代码、OpenAlex 与 arXiv 论文。",
+      "Status": "待开始",
+      "Decision": "",
+      "StartedUtc": "",
+      "CompletedUtc": ""
+    },
+    {
+      "Id": "meta",
+      "Title": "元案例构建",
+      "Objective": "融合开源基线、论文线索与人机共研想法，生成可落地的行动蓝图。",
+      "Status": "进行中",
+      "Decision": "[AI 协同] 以公开业务 HRRR（含降水 + 3D 对流环境热动力场）替代自建低配 WRFDA 3D-Var，聚焦 45-90 分钟发布延迟窗口内多源实时观测条件化更新，结合 STRATA 启发局部 Tile PixelDiT + 多尺度面雨量 twCRPS 单步神经集合（FGN），可在单张…",
+      "StartedUtc": "2026-12-21T09:28:24.400Z",
+      "CompletedUtc": ""
+    },
+    {
+      "Id": "trial",
+      "Title": "RSI / AutoResearch 变体实验",
+      "Objective": "每次验证一个改动：指标变好就晋级保留（Keep），变差就回退留档（Discard）。",
+      "Status": "待开始",
+      "Decision": "",
+      "StartedUtc": "",
+      "CompletedUtc": ""
+    },
+    {
+      "Id": "review",
+      "Title": "复盘与客户转向",
+      "Objective": "结合实验结论或客户沟通调整新方向（Pivot），或收敛导出可审计成果包。",
+      "Status": "待开始",
+      "Decision": "",
+      "StartedUtc": "",
+      "CompletedUtc": ""
+    }
+  ],
+  "Evidence": [
+    {
+      "Id": "manual-135ff7df517e",
+      "Kind": "GitHub",
+      "Source": "AI 协同精选补录",
+      "Title": "karpathy/autoresearch",
+      "Url": "https://github.com/karpathy/autoresearch",
+      "Summary": "固定预算、受限修改面、自动 Keep/Discard 棘轮的 Autoresearch 实验机制参考实现。",
+      "Published": "2026-12-21",
+      "Score": 1,
+      "Fingerprint": "135ff7df517e7c71135f6b49103525ec740a995616990491ad25043b7b510efb",
+      "CapturedUtc": "2026-12-21T09:28:24.393Z"
+    },
+    {
+      "Id": "manual-6850d4c35a35",
+      "Kind": "GitHub",
+      "Source": "AI 协同精选补录",
+      "Title": "pySTEPS/pysteps",
+      "Url": "https://github.com/pySTEPS/pysteps",
+      "Summary": "开源概率降水短临外推库（STEPS 集合外推），作为 L0 概率外推强基线。",
+      "Published": "2026-12-21",
+      "Score": 1,
+      "Fingerprint": "6850d4c35a3577bc68261a4da7d63036be833f9995d5b931542351b2ce893d88",
+      "CapturedUtc": "2026-12-21T09:28:24.386Z"
+    },
+    {
+      "Id": "manual-60156d186124",
+      "Kind": "GitHub",
+      "Source": "AI 协同精选补录",
+      "Title": "SHI-Labs/NATTEN",
+      "Url": "https://github.com/SHI-Labs/NATTEN",
+      "Summary": "高性能 2D/3D 局部邻域注意力 CUDA/PyTorch 库，是单卡 RTX 5090 复现 STRATA 3D 邻域注意力线性复杂度的首选算子底座。",
+      "Published": "2026-12-21",
+      "Score": 1,
+      "Fingerprint": "60156d1861242a223614c0b9afdb976958f1fd5f09fd99dc139264ca84b577ef",
+      "CapturedUtc": "2026-12-21T09:28:24.380Z"
+    },
+    {
+      "Id": "manual-5e9ef8bccc05",
+      "Kind": "GitHub",
+      "Source": "AI 协同精选补录",
+      "Title": "NVIDIA/earth2studio",
+      "Url": "https://github.com/NVIDIA/earth2studio",
+      "Summary": "NVIDIA 开放气象推理与 Score-Based Data Assimilation (SDA) 工作流框架，支持 HRRR/GFS/StormCast 接入。",
+      "Published": "2026-12-21",
+      "Score": 1,
+      "Fingerprint": "5e9ef8bccc054f32ade4ff24ec84e42ab313de81b7a0acd45daeebaa276541a4",
+      "CapturedUtc": "2026-12-21T09:28:24.374Z"
+    },
+    {
+      "Id": "manual-d2480db0101f",
+      "Kind": "GitHub",
+      "Source": "AI 协同精选补录",
+      "Title": "NVIDIA/physicsnemo",
+      "Url": "https://github.com/NVIDIA/physicsnemo",
+      "Summary": "NVIDIA 官方物理 AI 训练框架，包含 CorrDiff、StormCast 区域气象模型训练配方与分布式/混合精度工程范式。",
+      "Published": "2026-12-21",
+      "Score": 1,
+      "Fingerprint": "d2480db0101f527106432067c53b6bcf5677d335eeceb23d7b3844de1a11d079",
+      "CapturedUtc": "2026-12-21T09:28:24.369Z"
+    },
+    {
+      "Id": "manual-6e95f0639409",
+      "Kind": "论文",
+      "Source": "AI 协同精选补录",
+      "Title": "Aardvark Weather (Allen et al., Nature 2025) & FuXi-DA (Xu et al., npj CAS 2025)",
+      "Url": "https://doi.org/10.1038/s41586-025-08897-0",
+      "Summary": "现代 AI 资料同化范式：从原始稀疏站点与卫星观测端到端同化预报，替代低配传统 3D-Var。",
+      "Published": "2026-12-21",
+      "Score": 1,
+      "Fingerprint": "6e95f06394093bd53fd19b43e89498436a03645a595be34ef4699fdbf69974d2",
+      "CapturedUtc": "2026-12-21T09:28:24.363Z"
+    },
+    {
+      "Id": "manual-ed6ca1710092",
+      "Kind": "论文",
+      "Source": "AI 协同精选补录",
+      "Title": "WoFS & WoFSCast (Heinselman et al. 2024; Skinner et al. 2025; Flora & Potvin, GRL 2025)",
+      "Url": "https://doi.org/10.1029/2024GL112383",
+      "Summary": "NSSL 俄克拉何马 15 分钟 36 成员 EnKF 预警系统及其图神经网络仿真器，定义了美南大平原 0-6h 对流预警最高业务水位。",
+      "Published": "2026-12-21",
+      "Score": 1,
+      "Fingerprint": "ed6ca17100927355ebed71fb70edd7ce3e4efffadab4aa2bf782fd5acbabdf4d",
+      "CapturedUtc": "2026-12-21T09:28:24.358Z"
+    },
+    {
+      "Id": "manual-56d19e503f66",
+      "Kind": "论文",
+      "Source": "AI 协同精选补录",
+      "Title": "HRRR Part I & II (Dowell et al. / James et al., Weather and Forecasting, 2022)",
+      "Url": "https://doi.org/10.1175/WAF-D-21-0151.1",
+      "Summary": "NOAA 业务 3 km 逐小时循环对流可分辨模式，已通过 GSI-3DEnVar 与雷达潜热逼近同化三维雷达、卫星、探空与地面站，是必须正视的强业务物理基准。",
+      "Published": "2026-12-21",
+      "Score": 1,
+      "Fingerprint": "56d19e503f66d8e6642abd2bbebf44577aa8ba35727a430712f67565df93fb40",
+      "CapturedUtc": "2026-12-21T09:28:24.352Z"
+    },
+    {
+      "Id": "manual-2bc7c38cc10e",
+      "Kind": "论文",
+      "Source": "AI 协同精选补录",
+      "Title": "CasCast: Skillful High-resolution Precipitation Nowcasting via Cascaded Modelling (Gong et al., ICML 2024)",
+      "Url": "https://arxiv.org/abs/2402.04290",
+      "Summary": "级联确定性大尺度运动与潜空间扩散 Transformer，极端强降水指标显著跃升。",
+      "Published": "2026-12-21",
+      "Score": 1,
+      "Fingerprint": "2bc7c38cc10edeaac6ae9bd73b4e245f5dceccec247155e4bd1bc0cd27742a71",
+      "CapturedUtc": "2026-12-21T09:28:24.347Z"
+    },
+    {
+      "Id": "manual-edfe0211159c",
+      "Kind": "论文",
+      "Source": "AI 协同精选补录",
+      "Title": "DiffCast: A Unified Framework via Residual Diffusion for Precipitation Nowcasting (Yu et al., CVPR 2024)",
+      "Url": "https://arxiv.org/abs/2312.06734",
+      "Summary": "确定性骨干 + 残差扩散用于雷达短临降水，显著提升强回波极值与细节保真度。",
+      "Published": "2026-12-21",
+      "Score": 1,
+      "Fingerprint": "edfe0211159c8344ace92e6a085ba148c2a99b27e6bb86e419e9fd1d92fc1fdf",
+      "CapturedUtc": "2026-12-21T09:28:24.341Z"
+    },
+    {
+      "Id": "manual-d20af71718be",
+      "Kind": "论文",
+      "Source": "AI 协同精选补录",
+      "Title": "MetNet-3: Deep Learning for Day Forecasts from Sparse Observations (Andrychowicz et al., Google DeepMind, 2023)",
+      "Url": "https://arxiv.org/abs/2306.06079",
+      "Summary": "联合输入 HRRR 分析场 + NEXRAD 雷达 + GOES 卫星 + 稀疏地面站输出 1-4km 0-24h 概率降水，证明无需自建 WRF 即可融合稀疏观测。",
+      "Published": "2026-12-21",
+      "Score": 1,
+      "Fingerprint": "d20af71718be359de65da1da136b54f769fdf1ca9edf270eedd519d1f4213a7d",
+      "CapturedUtc": "2026-12-21T09:28:24.334Z"
+    },
+    {
+      "Id": "manual-c2ccd65d970f",
+      "Kind": "论文",
+      "Source": "AI 协同精选补录",
+      "Title": "WeatherNext 2 / Functional Generative Networks (Alet, Price et al., DeepMind, 2025)",
+      "Url": "https://arxiv.org/abs/2506.10772",
+      "Summary": "函数空间注噪 (FGN) 单次前向生成空间联合一致的多成员集合，比 GenCast 快约 8 倍且 CRPS 胜出，极适合单卡 RTX 5090 科研。",
+      "Published": "2026-12-21",
+      "Score": 1,
+      "Fingerprint": "c2ccd65d970f05d5c4415f766a7cf62c71dc425cb201c6428eeef27840dde944",
+      "CapturedUtc": "2026-12-21T09:28:24.327Z"
+    },
+    {
+      "Id": "manual-f23a5890fe05",
+      "Kind": "论文",
+      "Source": "AI 协同精选补录",
+      "Title": "AIFS-CRPS: Ensemble forecasting using a model trained with a loss function based on CRPS (Lang et al., ECMWF, 2025/2026)",
+      "Url": "https://doi.org/10.1038/s44387-026-00073-7",
+      "Summary": "ECMWF 业务化原生 almost-fair CRPS 神经集合，单步前向即可生成校准概率集合，极大降低单卡采样成本。",
+      "Published": "2026-12-21",
+      "Score": 1,
+      "Fingerprint": "f23a5890fe05840b3f25f28a2fe32add4ca71606f4fd8af3ba94da7edfb459e6",
+      "CapturedUtc": "2026-12-21T09:28:24.321Z"
+    },
+    {
+      "Id": "manual-742cf2536a12",
+      "Kind": "论文",
+      "Source": "AI 协同精选补录",
+      "Title": "CorrDiff: Residual corrective diffusion modeling for km-scale atmospheric downscaling (Mardani et al., Commun. Earth Environ. 2025)",
+      "Url": "https://doi.org/10.1038/s43247-025-02042-5",
+      "Summary": "确定性回归抓均值 + 残差扩散恢复 km 级强降水高频结构与多成员集合，彻底超越传统 MSE U-Net。",
+      "Published": "2026-12-21",
+      "Score": 1,
+      "Fingerprint": "742cf2536a121e21d663a2c36d1a48d0860ba0adf120f19fd7379d93a8dd7a5b",
+      "CapturedUtc": "2026-12-21T09:28:24.315Z"
+    },
+    {
+      "Id": "manual-5e30acaad0f8",
+      "Kind": "论文",
+      "Source": "AI 协同精选补录",
+      "Title": "StormCast: Kilometer-scale convection-allowing model emulation using generative diffusion modeling (Pathak et al., Sci. Adv. 2026)",
+      "Url": "https://arxiv.org/abs/2408.10958",
+      "Summary": "NVIDIA 基于自回归扩散仿真 3 km HRRR 99 个三维大气变量，展示 km 级风暴尺度 AI 仿真前沿水位。",
+      "Published": "2026-12-21",
+      "Score": 1,
+      "Fingerprint": "5e30acaad0f8201177f392edce21628af7a1d0b90c7f473b21cdf96c9df42025",
+      "CapturedUtc": "2026-12-21T09:28:24.302Z"
+    },
+    {
+      "Id": "manual-f142c9d404a9",
+      "Kind": "论文",
+      "Source": "AI 协同精选补录",
+      "Title": "STRATA: Scaling Storm-Resolving Atmospheric AI Simulation to the Entire Planet (Hu et al., NVIDIA/DOE, 2026)",
+      "Url": "https://arxiv.org/abs/2606.31248",
+      "Summary": "首个全球 4.9km 10分钟步长风暴解析自回归 AI 模拟器；核心创新：10min 局部因果 Tile 分块训练 + 重叠融合拼接 + 3D 邻域注意力 + StereoRoPE + PixelDiT 像素空间去混叠解码器；比 SCREAM 物理模型能效高约 50x。",
+      "Published": "2026-12-21",
+      "Score": 1,
+      "Fingerprint": "f142c9d404a9ee8c197f4dfba1ebc8dbe0b21c620d6cd9b807ffb22ba3951ff0",
+      "CapturedUtc": "2026-12-21T09:28:24.294Z"
+    }
+  ],
+  "Experiments": [],
+  "Audit": [
+    {
+      "Sequence": 1,
+      "TimestampUtc": "2026-12-21T09:28:24.283Z",
+      "Action": "ai.case.created",
+      "Detail": "针对业务 HRRR 存在 45-90 分钟发布延迟的物理缝隙，如… [大气遥感与区域强对流概率预报 · 0-6h 极端降水 Autoresearch (单卡 RTX 5090)]",
+      "PreviousHash": "GENESIS",
+      "Hash": "2c7ecd77b72d14a33241be2535009afe677f655371fd229024d76817d63ec16f"
+    },
+    {
+      "Sequence": 2,
+      "TimestampUtc": "2026-12-21T09:28:24.294Z",
+      "Action": "ai.evidence.added",
+      "Detail": "[论文] STRATA: Scaling Storm-Resolving Atmospheric AI Simulation to the Entire Planet (Hu et al., NVIDIA/DOE, 2026) (https://arxiv.org/abs/2606.31248)",
+      "PreviousHash": "2c7ecd77b72d14a33241be2535009afe677f655371fd229024d76817d63ec16f",
+      "Hash": "5a02a63b9dc1bc004ad609f0303d544be09db9f01d049f142cc81cb85319b35e"
+    },
+    {
+      "Sequence": 3,
+      "TimestampUtc": "2026-12-21T09:28:24.302Z",
+      "Action": "ai.evidence.added",
+      "Detail": "[论文] StormCast: Kilometer-scale convection-allowing model emulation using generative diffusion modeling (Pathak et al., Sci. Adv. 2026) (https://arxiv.org/abs/2408.10958)",
+      "PreviousHash": "5a02a63b9dc1bc004ad609f0303d544be09db9f01d049f142cc81cb85319b35e",
+      "Hash": "f2a0e10e760ed4d75a784aa734e9f5b81ac6ba2e2f6d1c9588489d7bf7b39714"
+    },
+    {
+      "Sequence": 4,
+      "TimestampUtc": "2026-12-21T09:28:24.315Z",
+      "Action": "ai.evidence.added",
+      "Detail": "[论文] CorrDiff: Residual corrective diffusion modeling for km-scale atmospheric downscaling (Mardani et al., Commun. Earth Environ. 2025) (https://doi.org/10.1038/s43247-025-02042-5)",
+      "PreviousHash": "f2a0e10e760ed4d75a784aa734e9f5b81ac6ba2e2f6d1c9588489d7bf7b39714",
+      "Hash": "a6c082da1311ae754e8670c0e731ec405f5e124186ec8ba83f9eede79315ca94"
+    },
+    {
+      "Sequence": 5,
+      "TimestampUtc": "2026-12-21T09:28:24.321Z",
+      "Action": "ai.evidence.added",
+      "Detail": "[论文] AIFS-CRPS: Ensemble forecasting using a model trained with a loss function based on CRPS (Lang et al., ECMWF, 2025/2026) (https://doi.org/10.1038/s44387-026-00073-7)",
+      "PreviousHash": "a6c082da1311ae754e8670c0e731ec405f5e124186ec8ba83f9eede79315ca94",
+      "Hash": "5eaccc2d16c82d880ec9e8be37f42d3733945fb661402c50e11a06c20199786c"
+    },
+    {
+      "Sequence": 6,
+      "TimestampUtc": "2026-12-21T09:28:24.327Z",
+      "Action": "ai.evidence.added",
+      "Detail": "[论文] WeatherNext 2 / Functional Generative Networks (Alet, Price et al., DeepMind, 2025) (https://arxiv.org/abs/2506.10772)",
+      "PreviousHash": "5eaccc2d16c82d880ec9e8be37f42d3733945fb661402c50e11a06c20199786c",
+      "Hash": "cbddffa75dadfcd5efdaf33c48be949dd8311b4ec7c1fa5411853d663c34ff62"
+    },
+    {
+      "Sequence": 7,
+      "TimestampUtc": "2026-12-21T09:28:24.334Z",
+      "Action": "ai.evidence.added",
+      "Detail": "[论文] MetNet-3: Deep Learning for Day Forecasts from Sparse Observations (Andrychowicz et al., Google DeepMind, 2023) (https://arxiv.org/abs/2306.06079)",
+      "PreviousHash": "cbddffa75dadfcd5efdaf33c48be949dd8311b4ec7c1fa5411853d663c34ff62",
+      "Hash": "509d0a297798925a554606fd22e935c9448277ca667e83b88bf3de073048c14f"
+    },
+    {
+      "Sequence": 8,
+      "TimestampUtc": "2026-12-21T09:28:24.341Z",
+      "Action": "ai.evidence.added",
+      "Detail": "[论文] DiffCast: A Unified Framework via Residual Diffusion for Precipitation Nowcasting (Yu et al., CVPR 2024) (https://arxiv.org/abs/2312.06734)",
+      "PreviousHash": "509d0a297798925a554606fd22e935c9448277ca667e83b88bf3de073048c14f",
+      "Hash": "b2dbf3502cc40ba962dde7c42692fbcafc3bd7fa10cc064361c3911981deeaad"
+    },
+    {
+      "Sequence": 9,
+      "TimestampUtc": "2026-12-21T09:28:24.347Z",
+      "Action": "ai.evidence.added",
+      "Detail": "[论文] CasCast: Skillful High-resolution Precipitation Nowcasting via Cascaded Modelling (Gong et al., ICML 2024) (https://arxiv.org/abs/2402.04290)",
+      "PreviousHash": "b2dbf3502cc40ba962dde7c42692fbcafc3bd7fa10cc064361c3911981deeaad",
+      "Hash": "e619be504edd9186069653c0b53853f689bc37435c21fa5be8f11a8195e8806e"
+    },
+    {
+      "Sequence": 10,
+      "TimestampUtc": "2026-12-21T09:28:24.352Z",
+      "Action": "ai.evidence.added",
+      "Detail": "[论文] HRRR Part I & II (Dowell et al. / James et al., Weather and Forecasting, 2022) (https://doi.org/10.1175/WAF-D-21-0151.1)",
+      "PreviousHash": "e619be504edd9186069653c0b53853f689bc37435c21fa5be8f11a8195e8806e",
+      "Hash": "c9557dcf0563039b992cc917b0a47333f4b07f82f871f028214878882de849a2"
+    },
+    {
+      "Sequence": 11,
+      "TimestampUtc": "2026-12-21T09:28:24.358Z",
+      "Action": "ai.evidence.added",
+      "Detail": "[论文] WoFS & WoFSCast (Heinselman et al. 2024; Skinner et al. 2025; Flora & Potvin, GRL 2025) (https://doi.org/10.1029/2024GL112383)",
+      "PreviousHash": "c9557dcf0563039b992cc917b0a47333f4b07f82f871f028214878882de849a2",
+      "Hash": "49504815fa91ab34a3d4f0a7b38574873972a3e285f684b4014b716107e5c815"
+    },
+    {
+      "Sequence": 12,
+      "TimestampUtc": "2026-12-21T09:28:24.363Z",
+      "Action": "ai.evidence.added",
+      "Detail": "[论文] Aardvark Weather (Allen et al., Nature 2025) & FuXi-DA (Xu et al., npj CAS 2025) (https://doi.org/10.1038/s41586-025-08897-0)",
+      "PreviousHash": "49504815fa91ab34a3d4f0a7b38574873972a3e285f684b4014b716107e5c815",
+      "Hash": "5412b3bc9cfc63c5c55b5ed2f66ca56241b4881968fa630934765de9049fa794"
+    },
+    {
+      "Sequence": 13,
+      "TimestampUtc": "2026-12-21T09:28:24.369Z",
+      "Action": "ai.evidence.added",
+      "Detail": "[GitHub] NVIDIA/physicsnemo (https://github.com/NVIDIA/physicsnemo)",
+      "PreviousHash": "5412b3bc9cfc63c5c55b5ed2f66ca56241b4881968fa630934765de9049fa794",
+      "Hash": "d95b60775355952b67d1a6035bbbe2e66b75f427589ac0f0df16783394589f5f"
+    },
+    {
+      "Sequence": 14,
+      "TimestampUtc": "2026-12-21T09:28:24.374Z",
+      "Action": "ai.evidence.added",
+      "Detail": "[GitHub] NVIDIA/earth2studio (https://github.com/NVIDIA/earth2studio)",
+      "PreviousHash": "d95b60775355952b67d1a6035bbbe2e66b75f427589ac0f0df16783394589f5f",
+      "Hash": "d0c81c6789a5449f80e6f11a018c6ecf9316fa3f11397e514961f03fd4ff3b81"
+    },
+    {
+      "Sequence": 15,
+      "TimestampUtc": "2026-12-21T09:28:24.380Z",
+      "Action": "ai.evidence.added",
+      "Detail": "[GitHub] SHI-Labs/NATTEN (https://github.com/SHI-Labs/NATTEN)",
+      "PreviousHash": "d0c81c6789a5449f80e6f11a018c6ecf9316fa3f11397e514961f03fd4ff3b81",
+      "Hash": "eca0b1a0a5442d6d2c909842606ec403f10f48796ca05dbe7bfa920b38a17a75"
+    },
+    {
+      "Sequence": 16,
+      "TimestampUtc": "2026-12-21T09:28:24.386Z",
+      "Action": "ai.evidence.added",
+      "Detail": "[GitHub] pySTEPS/pysteps (https://github.com/pySTEPS/pysteps)",
+      "PreviousHash": "eca0b1a0a5442d6d2c909842606ec403f10f48796ca05dbe7bfa920b38a17a75",
+      "Hash": "5c996dfc27727866ef92bb46e14e082574688faa88de31f6f5ddeda594f2b56a"
+    },
+    {
+      "Sequence": 17,
+      "TimestampUtc": "2026-12-21T09:28:24.393Z",
+      "Action": "ai.evidence.added",
+      "Detail": "[GitHub] karpathy/autoresearch (https://github.com/karpathy/autoresearch)",
+      "PreviousHash": "5c996dfc27727866ef92bb46e14e082574688faa88de31f6f5ddeda594f2b56a",
+      "Hash": "bed08c2891a07091e4b53aa1766d6178a670a191797c43e2b6cacae1431557aa"
+    },
+    {
+      "Sequence": 18,
+      "TimestampUtc": "2026-12-21T09:28:24.400Z",
+      "Action": "ai.meta_case.synthesized",
+      "Detail": "融合思路更新蓝图：以公开业务 HRRR（含降水 + 3D 对流环境热动力场）替代自建低配 WRFDA 3D-Var，聚焦 45-90 分钟发布延迟窗口内多源实时观测条件化更新，结合 STRATA 启发局部 Tile PixelDiT + …",
+      "PreviousHash": "bed08c2891a07091e4b53aa1766d6178a670a191797c43e2b6cacae1431557aa",
+      "Hash": "4bbc074b062135126d17d7fab49f86b6a76b60f2fadc82917e7b276fe0caab4a"
+    },
+    {
+      "Sequence": 19,
+      "TimestampUtc": "2026-12-21T09:28:24.406Z",
+      "Action": "ai.bundle.exported",
+      "Detail": "针对业务 HRRR 存在 45-90 分钟发布延迟的物理缝隙，如…-20261221092824-catalog.mjs + .md + .json",
+      "PreviousHash": "4bbc074b062135126d17d7fab49f86b6a76b60f2fadc82917e7b276fe0caab4a",
+      "Hash": "8f1d0888a4dfb6a48b57560e6da627b5ef85212aa5cb120ba0d0b60ac19ff343"
+    }
+  ]
+}

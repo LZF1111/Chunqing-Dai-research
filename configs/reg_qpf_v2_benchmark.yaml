@@ -1,0 +1,68 @@
+# REG-QPF-06H-v2 Benchmark Protocol Specification (Synchronized with reg_qpf_v2_benchmark.json)
+# Note: Runtime code loads configs/reg_qpf_v2_benchmark.json via Python stdlib json so zero external YAML parser is required.
+
+benchmark_id: REG-QPF-06H-v2
+schema_version: "2.0.0"
+status: "Proposed — Pending @qililili freeze confirmation (ADR-0002)"
+related_issue: "https://github.com/LZF1111/Chunqing-Dai-research/issues/4"
+
+domain:
+  name: Southern_Great_Plains_Warm_Season_OK_KS_NTX
+  crs: "EPSG:5070"
+  lon_bounds_deg: [-101.0, -94.5]
+  lat_bounds_deg: [33.0, 38.0]
+  core_extent_km: [512.0, 512.0]
+  halo_buffer_km: 128.0
+  full_input_extent_km: [768.0, 768.0]
+  meta_case_grid_spacing_km: 2.0
+  production_grid_spacing_km: 1.0
+  zone_size_km: 10.0
+  min_valid_area_fraction: 0.70
+  warm_season_months: [4, 5, 6, 7, 8]
+
+temporal_protocol:
+  timezone: UTC
+  issue_cadence_minutes: 60
+  rapid_refresh_cadence_minutes: 10
+  max_publish_latency_minutes: 5.0
+  default_window_mode: sliding_30m
+  min_timely_lead_minutes_from_publish: 25.0
+  min_timely_lead_minutes_from_cutoff: 30.0
+  min_process_separation_hours: 12
+
+causality_and_latency_rules:
+  enforce_obs_valid_end_le_issue: true
+  enforce_obs_available_at_le_issue: true
+  enforce_nwp_cycle_le_issue: true
+  enforce_nwp_available_at_le_issue: true
+  enforce_exact_nwp_accumulation_window: true
+  operational_hrrr_typical_latency_minutes: [45, 90]
+  radar_staleness_fallback_minutes: 15
+  forbid_nan_to_zero_imputation: true
+
+events_and_thresholds:
+  thresholds_mm_per_hr: [10.0, 20.0, 30.0]
+  primary_threshold_mm_per_hr: 20.0
+  event_termination_consecutive_below_windows: 2
+  deduplicate_same_zone_same_event_first_hit_only: true
+  false_alarm_termination_consecutive_below_windows: 2
+  max_false_alarms_per_zone_per_30d: 2.0
+  equivalent_hours_per_30d: 720.0
+
+evaluation_and_gate:
+  fss_scales_km: [1.0, 5.0, 20.0]
+  member_first_areal_aggregation: true
+  enforce_threshold_probability_monotonicity: true
+  almost_fair_crps_alpha: 0.95
+  twcrps_threshold_mm_per_hr: 20.0
+  twcrps_extreme_weight: 4.0
+  prediction_interval_quantiles: [0.10, 0.50, 0.90]
+  paired_bootstrap_resamples: 1000
+  paired_bootstrap_confidence: 0.95
+  gate_rules:
+    require_real_dataset_for_promotion: true
+    min_zone_twcrps_improvement: 0.01
+    max_brier_20mm_relative_degradation: 0.05
+    max_fss_20km_absolute_drop: 0.02
+    max_timely_hit_rate_drop: 0.0
+    max_false_alarms_per_zone_per_30d: 2.0
